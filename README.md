@@ -63,14 +63,17 @@ sudo cmake --install build
 
 ## Diagnostics
 
-If the cursor misbehaves (for example over a VM viewer), enable the opt-in trace and
-watch the journal:
+If the cursor misbehaves (for example over a VM viewer), enable the opt-in trace:
 
 ```sh
 kwriteconfig6 --file kwinrc --group Effect-xorcursor --key Trace true
-qdbus6 org.kde.KWin /Effects reconfigureEffect xorcursor
-journalctl --user -f | grep xorcursor
+qdbus6 org.kde.KWin /Effects unloadEffect xorcursor
+qdbus6 org.kde.KWin /Effects loadEffect xorcursor
+tail -f "$XDG_RUNTIME_DIR/xorcursor-trace.log"
 ```
 
-It logs what KWin reports about the cursor (source type, blank, sizes, hotspot) and
-what the effect decides, only when something changes. Set `Trace` to `false` to stop.
+Output goes to that file (tmpfs, removed at logout) and to the journal. Every load writes
+one line saying which build is loaded and what `Trace` was read as, even with tracing
+off. With tracing on it logs what KWin reports about the cursor (source type, blank,
+sizes, hotspot) and what the effect decides, only when something changes. Set `Trace`
+to `false` to stop.

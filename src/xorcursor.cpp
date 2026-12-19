@@ -18,6 +18,10 @@
 #include "xorcursorsettings.h"
 
 #include <QDebug>
+#include <QTextStream>
+#include <QStandardPaths>
+#include <QFile>
+#include <QDateTime>
 #include <QMatrix4x4>
 
 #include <algorithm>
@@ -117,6 +121,23 @@ namespace KWin
             repaintImpl(effects, r, 0);
         }
 
+        // Diagnostics go to the journal AND to a file in the runtime directory (tmpfs,
+        // removed at logout, nothing is left in the home directory). The file survives
+        // setups where `journalctl --user` doesn't show the compositor's output.
+        void traceLog(const QString &message)
+        {
+            qWarning().noquote() << message;
+            const QString dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+            if (dir.isEmpty()) {
+                return;
+            }
+            QFile file(dir + QStringLiteral("/xorcursor-trace.log"));
+            if (file.open(QIODevice::Append | QIODevice::Text)) {
+                QTextStream(&file) << QDateTime::currentDateTime().toString(Qt::ISODateWithMs)
+                                   << ' ' << message << '\n';
+            }
+        }
+
         // Retry schedule after a failure to draw the cursor.
         constexpr int kInitialRetryMs = 1000;
         constexpr int kMaxRetryMs = 32000;
@@ -208,10 +229,14 @@ namespace KWin
         effects->config()->reparseConfiguration();
         auto settings = XorCursorSettings::self();
         settings->read();
-        m_trace = KConfigGroup(effects->config(), QStringLiteral("Effect-xorcursor")).readEntry("Trace", false);
-        if (m_trace) {
-            qWarning().noquote() << "xorcursor: trace enabled (this build has diagnostics)";
-        }
+        const KConfigGroup traceGroup(effects->config(), QStringLiteral("Effect-xorcursor"));
+        m_trace = traceGroup.readEntry("Trace", false);
+        // Written even when tracing is off, so it shows that this build is the one that
+        // is loaded and what the config file actually said.
+        traceLog(QStringLiteral("xorcursor: diagnostics build loaded; config=%1 Trace=%2 keyExists=%3")
+                     .arg(effects->config()->name())
+                     .arg(m_trace)
+                     .arg(traceGroup.hasKey("Trace")));
 
         const int threshold = std::clamp(settings->invertThreshold(), 1, 255);
         const bool translucent = settings->drawTranslucentParts();
@@ -494,8 +519,10 @@ namespace KWin
         // Only log when something changed, never once per frame.
         if (state != m_traceLastState) {
             m_traceLastState = state;
-            qWarning().noquote() << "xorcursor trace [" << event << "]" << state
-                                 << " pos=" << effects->cursorPos();
+            QString line;
+            QDebug(&line).noquote().nospace() << "xorcursor trace [" << event << "] " << state
+                                              << " pos=" << effects->cursorPos();
+            traceLog(line);
         }
     }
 
@@ -506,11 +533,13 @@ namespace KWin
         }
         m_traceLastResult = int(result);
         const char *name = result == PaintResult::Drawn ? "Drawn" : (result == PaintResult::Failed ? "Failed" : "Skipped");
-        qWarning().noquote() << "xorcursor trace [paint]" << name
-                             << " hasCursor=" << m_hasCursor
-                             << " invertRects=" << m_mask.rects().size()
-                             << " hasRestPixels=" << m_mask.hasRestPixels()
-                             << " failedState=" << m_failed;
+        QString line;
+        QDebug(&line).noquote().nospace() << "xorcursor trace [paint] " << name
+                                          << " hasCursor=" << m_hasCursor
+                                          << " invertRects=" << m_mask.rects().size()
+                                          << " hasRestPixels=" << m_mask.hasRestPixels()
+                                          << " failedState=" << m_failed;
+        traceLog(line);
     }
 
     bool XorCursorEffect::retryDue() const
