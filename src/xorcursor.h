@@ -82,6 +82,11 @@ namespace KWin
         // --- configuration (kwinrc, group "Effect-xorcursor") ---
         int m_invertThreshold = 255;
         bool m_drawTranslucent = true;
+        bool m_invertClientCursors = true;
+
+        // True while a client-provided cursor is left to KWin (InvertClientCursors off):
+        // the real cursor is shown and we draw nothing.
+        bool m_passThrough = false;
 
         // --- cursor image state, refreshed only when the image changes ---
         bool m_hasCursor = false;

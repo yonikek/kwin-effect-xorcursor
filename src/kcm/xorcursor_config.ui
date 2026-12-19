@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>400</width>
-    <height>120</height>
+    <height>160</height>
    </rect>
   </property>
   <layout class="QFormLayout" name="formLayout">
@@ -41,6 +41,19 @@
      </property>
      <property name="checked">
       <bool>true</bool>
+     </property>
+    </widget>
+   </item>
+   <item row="2" column="0" colspan="2">
+    <widget class="QCheckBox" name="kcfg_InvertClientCursors">
+     <property name="text">
+      <string>Also invert cursors provided by applications</string>
+     </property>
+     <property name="checked">
+      <bool>true</bool>
+     </property>
+     <property name="whatsThis">
+      <string>Some applications, such as virtual machine viewers, supply their own cursor image. When this is off, those cursors are drawn normally instead of inverted.</string>
      </property>
     </widget>
    </item>

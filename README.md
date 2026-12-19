@@ -30,6 +30,11 @@ XOR cursor effect for KDE Plasma
 - **Handles cursor shape changes.** When the cursor image changes (resize
   handles, busy spinner, ...), the previous shape's footprint is invalidated,
   so no stale inverted pixels trail behind.
+- **Application-provided cursors.** Cursors an application supplies itself, such as a
+  VM viewer passing on the guest's cursor, can be left alone: with
+  *Also invert cursors provided by applications* off (`InvertClientCursors=false`),
+  KWin draws them exactly as the application made them. Theme cursors are still
+  inverted. Default: on.
 - **Respects "no cursor".** When a client asks for no cursor (a VM viewer with
   absolute tablet input, a game), nothing is drawn, just as KWin itself would
   draw nothing, and direct scanout is allowed again.

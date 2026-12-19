@@ -177,8 +177,8 @@ namespace KWin
         // String-based so that a missing signal is a runtime warning, not a build error.
         connect(effects, SIGNAL(cursorShapeChanged()), this, SLOT(slotCursorShapeChanged()));
 
+        // refreshCursorImage() hides the real cursor, unless a client cursor is left to KWin.
         refreshCursorImage();
-        hideRealCursor();
         scheduleRepaint(true);
     }
 
@@ -243,6 +243,7 @@ namespace KWin
 
         m_invertThreshold = threshold;
         m_drawTranslucent = translucent;
+        m_invertClientCursors = settings->invertClientCursors();
         refreshCursorHidingEffects();
 
         // Reconfigure is rare; unconditionally rebuild the mask next time instead
@@ -252,7 +253,7 @@ namespace KWin
         if (m_failed) {
             m_retryDelayMs = 0; // new settings may fix the problem: retry on the next frame
         }
-        if (isActive() && m_cursorHidden) {
+        if (isActive() && (m_cursorHidden || m_passThrough)) {
             refreshCursorImage();
             scheduleRepaint(true);
         }
@@ -260,6 +261,9 @@ namespace KWin
 
     void XorCursorEffect::hideRealCursor()
     {
+        if (!isActive()) {
+            return; // never hide a cursor we are unable to draw
+        }
         // Balanced exactly once, so we never unhide a cursor somebody else hid.
         if (!m_cursorHidden) {
             effects->hideCursor();
@@ -316,19 +320,36 @@ namespace KWin
 
     bool XorCursorEffect::refreshCursorImage()
     {
-        // A client can ask for no cursor at all (a VM viewer with absolute tablet input
-        // draws the guest's pointer itself, games hide it, ...). KWin then has a blank
-        // or missing cursor source and draws nothing. EffectsHandler::cursorImage() does
-        // not tell us that, so ask the cursor source directly, and draw nothing as well
-        // instead of inverting a native-sized cursor that nobody asked for. The real
-        // cursor stays hidden, exactly as KWin would leave it, and with no cursor to
-        // draw direct scanout is allowed again.
         if (m_trace) {
             traceCursor("refresh");
         }
         const Cursor *currentCursor = Cursors::self() ? Cursors::self()->currentCursor() : nullptr;
         const CursorSource *source = currentCursor ? currentCursor->source() : nullptr;
-        if (!source || source->isBlank()) {
+
+        // Cursors that applications provide themselves (a VM viewer passing on the guest's
+        // cursor, older GTK apps, ...) are surface cursors, as opposed to theme shapes.
+        // With InvertClientCursors off they are left to KWin: the real cursor is shown
+        // and we draw nothing, which is also what keeps the application's image intact.
+        const bool passThrough = !m_invertClientCursors && source && !source->isBlank()
+            && qobject_cast<const SurfaceCursorSource *>(source) != nullptr;
+        if (passThrough != m_passThrough) {
+            m_passThrough = passThrough;
+        }
+        if (passThrough) {
+            showRealCursor();
+        } else if (!m_failed) {
+            hideRealCursor(); // idempotent; also takes the cursor back after a pass-through
+        }
+
+        // A client can also ask for no cursor at all (a VM viewer that draws the guest's
+        // pointer itself, games, ...). KWin then has a blank or missing source and draws
+        // nothing, so neither do we, and with no cursor to draw direct scanout is allowed
+        // again. In both cases whatever we drew before is recomposed once.
+        if (passThrough || !source || source->isBlank()) {
+            if (!m_lastRect.isEmpty()) {
+                repaintRect(m_lastRect);
+                m_lastRect = QRect();
+            }
             m_hasCursor = false;
             return false;
         }
@@ -514,7 +535,9 @@ namespace KWin
             << " image=" << image.size()
             << " dpr=" << image.devicePixelRatio()
             << " hotspot=" << cursor.hotSpot()
-            << " cursorHiddenCounter>0=" << effects->isCursorHidden();
+            << " cursorHiddenCounter>0=" << effects->isCursorHidden()
+            << " invertClientCursors=" << m_invertClientCursors
+            << " passThrough=" << m_passThrough;
 
         // Only log when something changed, never once per frame.
         if (state != m_traceLastState) {
