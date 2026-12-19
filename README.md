@@ -60,3 +60,17 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
 sudo cmake --install build
 ```
+
+## Diagnostics
+
+If the cursor misbehaves (for example over a VM viewer), enable the opt-in trace and
+watch the journal:
+
+```sh
+kwriteconfig6 --file kwinrc --group Effect-xorcursor --key Trace true
+qdbus6 org.kde.KWin /Effects reconfigureEffect xorcursor
+journalctl --user -f | grep xorcursor
+```
+
+It logs what KWin reports about the cursor (source type, blank, sizes, hotspot) and
+what the effect decides, only when something changes. Set `Trace` to `false` to stop.
