@@ -33,8 +33,8 @@ XOR cursor effect for KDE Plasma
 - **Application-provided cursors.** Cursors an application supplies itself, such as a
   VM viewer passing on the guest's cursor, can be left alone: with
   *Also invert cursors provided by applications* off (`InvertClientCursors=false`),
-  KWin draws them exactly as the application made them. Theme cursors are still
-  inverted. Default: on.
+  KWin draws them exactly as the application made them. Theme cursors are always
+  inverted. Default: off; turn it on to invert application cursors as well.
 - **Respects "no cursor".** When a client asks for no cursor (a VM viewer with
   absolute tablet input, a game), nothing is drawn, just as KWin itself would
   draw nothing, and direct scanout is allowed again.
@@ -65,20 +65,3 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
 sudo cmake --install build
 ```
-
-## Diagnostics
-
-If the cursor misbehaves (for example over a VM viewer), enable the opt-in trace:
-
-```sh
-kwriteconfig6 --file kwinrc --group Effect-xorcursor --key Trace true
-qdbus6 org.kde.KWin /Effects unloadEffect xorcursor
-qdbus6 org.kde.KWin /Effects loadEffect xorcursor
-tail -f "$XDG_RUNTIME_DIR/xorcursor-trace.log"
-```
-
-Output goes to that file (tmpfs, removed at logout) and to the journal. Every load writes
-one line saying which build is loaded and what `Trace` was read as, even with tracing
-off. With tracing on it logs what KWin reports about the cursor (source type, blank,
-sizes, hotspot) and what the effect decides, only when something changes. Set `Trace`
-to `false` to stop.

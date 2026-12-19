@@ -7,7 +7,6 @@
 
 #include <QHash>
 #include <QImage>
-#include <QString>
 #include <QList>
 #include <QPointF>
 #include <QRect>
@@ -70,10 +69,6 @@ namespace KWin
             Drawn,
             Failed,
         };
-        // Opt-in diagnostics ([Effect-xorcursor] Trace=true in kwinrc): logs what KWin
-        // reports about the cursor, and what we decide, only when something changes.
-        void traceCursor(const char *event);
-        void tracePaint(PaintResult result);
         PaintResult paintCursor(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion);
         bool retryDue() const;
         void enterFailedState();
@@ -82,7 +77,7 @@ namespace KWin
         // --- configuration (kwinrc, group "Effect-xorcursor") ---
         int m_invertThreshold = 255;
         bool m_drawTranslucent = true;
-        bool m_invertClientCursors = true;
+        bool m_invertClientCursors = false;
 
         // True while a client-provided cursor is left to KWin (InvertClientCursors off):
         // the real cursor is shown and we draw nothing.
@@ -122,11 +117,6 @@ namespace KWin
         bool m_failed = false;
         QElapsedTimer m_retryTimer;
         int m_retryDelayMs = 1000;
-
-        // --- diagnostics ---
-        bool m_trace = false;
-        QString m_traceLastState;
-        int m_traceLastResult = -1;
 
         // --- bookkeeping ---
         bool m_cursorHidden = false;

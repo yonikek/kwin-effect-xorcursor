@@ -18,7 +18,7 @@
         <entry name="InvertClientCursors" type="Bool">
             <!-- Invert cursors that applications provide themselves (VM viewers, older GTK
                  apps, ...). When off, KWin draws those cursors as the application made them. -->
-            <default>true</default>
+            <default>false</default>
         </entry>
     </group>
 </kcfg>

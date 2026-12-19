@@ -50,7 +50,7 @@
       <string>Also invert cursors provided by applications</string>
      </property>
      <property name="checked">
-      <bool>true</bool>
+      <bool>false</bool>
      </property>
      <property name="whatsThis">
       <string>Some applications, such as virtual machine viewers, supply their own cursor image. When this is off, those cursors are drawn normally instead of inverted.</string>
