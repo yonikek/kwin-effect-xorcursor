@@ -14,6 +14,7 @@
 
 #include <QPointer>
 
+#include <QElapsedTimer>
 #include <array>
 #include <memory>
 #include <unordered_map>
@@ -60,7 +61,18 @@ namespace KWin
         bool anotherEffectHidesCursor();
         GLVertexBuffer *maskBuffer(const QSize &deviceSize);
         void ensureRestTexture();
-        bool paintCursor(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion);
+        // Skipped: nothing to do for this output/frame. Drawn: the cursor was drawn.
+        // Failed: there is a cursor to show but we could not draw it, so the real
+        // cursor must be given back (see enterFailedState()).
+        enum class PaintResult {
+            Skipped,
+            Drawn,
+            Failed,
+        };
+        PaintResult paintCursor(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion);
+        bool retryDue() const;
+        void enterFailedState();
+        void leaveFailedState();
 
         // --- configuration (kwinrc, group "Effect-xorcursor") ---
         int m_invertThreshold = 255;
@@ -92,6 +104,14 @@ namespace KWin
         // unloaded.
         std::array<QPointer<Effect>, 2> m_cursorEffects;
         int m_lookupTicks = 0;
+
+        // --- fail-closed state ---
+        // When we cannot draw the cursor we give the real one back instead of leaving
+        // the pointer invisible. Drawing is retried with exponential backoff, and only
+        // checked from frames that happen anyway, so an idle screen is never woken.
+        bool m_failed = false;
+        QElapsedTimer m_retryTimer;
+        int m_retryDelayMs = 1000;
 
         // --- bookkeeping ---
         bool m_cursorHidden = false;

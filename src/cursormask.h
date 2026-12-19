@@ -75,6 +75,7 @@ public:
             std::swap(open, next);
         }
 
+        mask.m_hasRest = hasRest;
         if (keepRest && hasRest) {
             image.setDevicePixelRatio(source.devicePixelRatio());
             mask.m_rest = image;
@@ -91,6 +92,12 @@ public:
     const QList<QRect> &rects() const
     {
         return m_rects;
+    }
+
+    // True when the image has partly transparent pixels, whether or not they were kept.
+    bool hasRestPixels() const
+    {
+        return m_hasRest;
     }
 
     // Premultiplied ARGB32 image with the inverted pixels cleared, or a null image
@@ -127,6 +134,7 @@ private:
     QSize m_size;
     QList<QRect> m_rects;
     QImage m_rest;
+    bool m_hasRest = false;
 };
 
 } // namespace XorCursorDetail

@@ -114,6 +114,10 @@ namespace KWin
             repaintImpl(effects, r, 0);
         }
 
+        // Retry schedule after a failure to draw the cursor.
+        constexpr int kInitialRetryMs = 1000;
+        constexpr int kMaxRetryMs = 32000;
+
     } // namespace
 
     // ---------------------------------------------------------------------------
@@ -183,7 +187,8 @@ namespace KWin
         // compositing pass is skipped and nothing would ever draw the inverted
         // cursor - and the real cursor is hidden at the same time. Without a
         // cursor image there is nothing to draw, so scanout can be allowed.
-        return m_hasCursor && isActive();
+        // While failed the real cursor is visible and we draw nothing, so scanout is fine.
+        return m_hasCursor && isActive() && !m_failed;
     }
 
     int XorCursorEffect::requestedEffectChainPosition() const
@@ -212,6 +217,9 @@ namespace KWin
         // of comparing the previous option values.
         m_imageKey = 0;
         m_image = QImage();
+        if (m_failed) {
+            m_retryDelayMs = 0; // new settings may fix the problem: retry on the next frame
+        }
         if (isActive() && m_cursorHidden) {
             refreshCursorImage();
             scheduleRepaint(true);
@@ -320,6 +328,9 @@ namespace KWin
 
     void XorCursorEffect::scheduleRepaint(bool force)
     {
+        if (m_failed) {
+            return; // the real cursor is shown and moves on its own
+        }
         const QRect rect = damageRect();
         if (!force && rect == m_lastRect) {
             return;
@@ -349,7 +360,8 @@ namespace KWin
         // idempotent: a frame that doesn't recompose the area under the cursor would
         // invert the previous frame's result back. Putting the cursor rect into every
         // frame's paint region prevents that, however small the frame's own damage.
-        if (refreshCursorImage()) {
+        // While failed, only a due retry needs the cursor area recomposed.
+        if ((!m_failed || retryDue()) && refreshCursorImage()) {
             const QRect rect = damageRect();
             if (!rect.isEmpty()) {
                 data.paint += Rect(rect);
@@ -368,8 +380,9 @@ namespace KWin
         const bool ret = effects->paintScreen(renderTarget, viewport, mask, deviceRegion, screen);
         // Step aside while shakecursor or hidecursor owns the cursor, otherwise this
         // effect would invert the cursor those effects just rendered.
-        if (!anotherEffectHidesCursor()) {
-            paintCursor(renderTarget, viewport, deviceRegion);
+        if (!anotherEffectHidesCursor()
+            && paintCursor(renderTarget, viewport, deviceRegion) == PaintResult::Failed) {
+            enterFailedState();
         }
         return ret;
     }
@@ -391,6 +404,9 @@ namespace KWin
         // origin. The textures used with this buffer are a single solid texel, so the
         // texture coordinate is the same everywhere.
         const QList<QRect> rects = m_mask.scaled(deviceSize);
+        if (rects.isEmpty()) {
+            return nullptr;
+        }
         std::vector<GLVertex2D> vertices;
         vertices.reserve(size_t(rects.size()) * 6);
         const QVector2D texcoord(0.5f, 0.5f);
@@ -412,26 +428,69 @@ namespace KWin
         return m_buffers.emplace(key, std::move(buffer)).first->second.get();
     }
 
+    bool XorCursorEffect::retryDue() const
+    {
+        // An invalid (never started) timer counts as expired.
+        return m_retryTimer.hasExpired(m_retryDelayMs);
+    }
+
+    void XorCursorEffect::enterFailedState()
+    {
+        // Give the real cursor back so the pointer never disappears, and stop touching
+        // the screen. The inverted pixels we may have left behind (for instance on
+        // another output) are recomposed by one repaint of the cursor area.
+        m_failed = true;
+        showRealCursor();
+        repaintRect(damageRect());
+        if (!m_lastRect.isEmpty()) {
+            repaintRect(m_lastRect);
+        }
+        // Exponential backoff: 1s, 2s, 4s ... 32s. The timer is only consulted by
+        // frames that happen anyway, so there are no wakeups while idle.
+        m_retryDelayMs = m_retryTimer.isValid() ? std::min(m_retryDelayMs * 2, kMaxRetryMs) : kInitialRetryMs;
+        if (m_retryDelayMs < kInitialRetryMs) {
+            m_retryDelayMs = kInitialRetryMs;
+        }
+        m_retryTimer.restart();
+    }
+
+    void XorCursorEffect::leaveFailedState()
+    {
+        // Called only after everything needed to draw has been prepared, so the real
+        // cursor is hidden exactly when our drawing is about to replace it. A failing
+        // resource therefore never makes the cursor flicker between the two.
+        m_failed = false;
+        m_retryDelayMs = kInitialRetryMs;
+        m_retryTimer.invalidate();
+        hideRealCursor();
+    }
+
     void XorCursorEffect::ensureRestTexture()
     {
         if (!m_restDirty) {
             return;
         }
-        m_restDirty = false;
         m_restTexture.reset();
         if (m_drawTranslucent && !m_mask.rest().isNull()) {
             m_restTexture = GLTexture::upload(m_mask.rest());
-            if (m_restTexture) {
-                m_restTexture->setFilter(GL_LINEAR);
-                m_restTexture->setWrapMode(GL_CLAMP_TO_EDGE);
+            if (!m_restTexture) {
+                // Leave m_restDirty set so the upload is attempted again on the next
+                // paint (or fail-closed retry) instead of being given up for good.
+                return;
             }
+            m_restTexture->setFilter(GL_LINEAR);
+            m_restTexture->setWrapMode(GL_CLAMP_TO_EDGE);
         }
+        m_restDirty = false;
     }
 
-    bool XorCursorEffect::paintCursor(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion)
+    XorCursorEffect::PaintResult XorCursorEffect::paintCursor(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion)
     {
         if (!m_hasCursor || !isActive()) {
-            return false;
+            return PaintResult::Skipped;
+        }
+        if (m_failed && !retryDue()) {
+            return PaintResult::Skipped;
         }
 
         // Everything below is per output: its scale, colour description and
@@ -449,13 +508,13 @@ namespace KWin
         const QSize deviceSize(qRound(m_logicalSize.width() * scale),
                                qRound(m_logicalSize.height() * scale));
         if (deviceSize.isEmpty()) {
-            return false;
+            return PaintResult::Skipped;
         }
 
         // Nothing to draw when the cursor isn't on (or overlapping) this output.
         const QRectF outputLogical(renderRect.topLeft(), QSizeF(renderRect.width(), renderRect.height()));
         if (!QRectF(global, m_logicalSize).intersects(outputLogical)) {
-            return false;
+            return PaintResult::Skipped;
         }
 
         // The cursor is drawn by modifying what is already in the buffer, which is not
@@ -468,25 +527,44 @@ namespace KWin
         const Rect cursorDeviceRect = viewport.mapToDeviceCoordinatesAligned(
             Rect(QRectF(global, m_logicalSize).toAlignedRect()));
         if (!deviceRegion.intersects(cursorDeviceRect)) {
-            return false;
+            return PaintResult::Skipped;
         }
 
+        // --- Prepare everything first, before any GL state changes, so that a failure
+        // --- leaves nothing to undo and the real cursor can be given back cleanly.
         ensureRestTexture();
         const bool invert = m_mask.hasInvertedPixels();
         const bool drawRest = m_restTexture != nullptr;
+        if (!invert && !m_mask.hasRestPixels()) {
+            return PaintResult::Skipped; // fully transparent image: nothing to show at all
+        }
         if (!invert && !drawRest) {
-            return false;
+            return PaintResult::Failed; // there is a cursor to show but nothing we can draw
+        }
+        GLVertexBuffer *buffer = invert ? maskBuffer(deviceSize) : nullptr;
+        if (invert && !buffer) {
+            return PaintResult::Failed;
         }
 
         // Float buffers keep negative blend results, fixed-point ones clamp by themselves.
         const bool needsClamp = invert && !boundFramebufferIsFixedPoint();
 
-        BlendStateGuard guard;
-        glEnable(GL_BLEND);
-
         // One shader and one set of colourspace uniforms for all passes.
         auto s = ShaderManager::instance()->pushShader(ShaderTrait::MapTexture
         | ShaderTrait::TransformColorspace);
+        if (!s) {
+            return PaintResult::Failed;
+        }
+
+        // Everything needed is ready: if the real cursor was given back after an
+        // earlier failure, hide it again now that our drawing replaces it.
+        if (m_failed) {
+            leaveFailedState();
+        }
+
+        BlendStateGuard guard;
+        glEnable(GL_BLEND);
+
         // A pure white texel is mapped to reference white in this render target's colour
         // description, which gives us W in the buffer's own units on SDR and HDR alike,
         // without assuming any particular encoding.
@@ -500,8 +578,6 @@ namespace KWin
         const QSizeF size(deviceSize);
 
         if (invert) {
-            GLVertexBuffer *buffer = maskBuffer(deviceSize);
-
             // The whole mask is one draw call per pass. (GLTexture::render(Region, size)
             // is no help here: it only clips to the region when hardware clipping is on,
             // by issuing one scissored draw per rect.)
@@ -534,7 +610,7 @@ namespace KWin
         }
 
         ShaderManager::instance()->popShader();
-        return true;
+        return PaintResult::Drawn;
     }
 
 } // namespace KWin
