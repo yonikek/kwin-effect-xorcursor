@@ -2,6 +2,8 @@
 #include "xorcursor.h"
 
 #include <core/colorspace.h>
+#include <cursor.h>
+#include <cursorsource.h>
 #include <core/output.h>
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
@@ -284,6 +286,20 @@ namespace KWin
 
     bool XorCursorEffect::refreshCursorImage()
     {
+        // A client can ask for no cursor at all (a VM viewer with absolute tablet input
+        // draws the guest's pointer itself, games hide it, ...). KWin then has a blank
+        // or missing cursor source and draws nothing. EffectsHandler::cursorImage() does
+        // not tell us that, so ask the cursor source directly, and draw nothing as well
+        // instead of inverting a native-sized cursor that nobody asked for. The real
+        // cursor stays hidden, exactly as KWin would leave it, and with no cursor to
+        // draw direct scanout is allowed again.
+        const Cursor *currentCursor = Cursors::self() ? Cursors::self()->currentCursor() : nullptr;
+        const CursorSource *source = currentCursor ? currentCursor->source() : nullptr;
+        if (!source || source->isBlank()) {
+            m_hasCursor = false;
+            return false;
+        }
+
         const PlatformCursorImage cursor = effects->cursorImage();
         const QImage image = cursor.image();
         if (image.isNull()) {

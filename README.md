@@ -30,6 +30,9 @@ XOR cursor effect for KDE Plasma
 - **Handles cursor shape changes.** When the cursor image changes (resize
   handles, busy spinner, ...), the previous shape's footprint is invalidated,
   so no stale inverted pixels trail behind.
+- **Respects "no cursor".** When a client asks for no cursor (a VM viewer with
+  absolute tablet input, a game), nothing is drawn, just as KWin itself would
+  draw nothing, and direct scanout is allowed again.
 - **Fail-closed.** If the cursor can't be drawn (a texture or shader is
   unavailable, or there is nothing drawable with the current settings), the
   real cursor is given back immediately instead of leaving the pointer
