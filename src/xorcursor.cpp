@@ -126,7 +126,7 @@ namespace KWin
         // (HDR compositing), so the complement is taken perceptually, around the white level.
         const char *kAdaptiveHelpers = R"GLSL(
 uniform vec3 whiteLevel;
-uniform int encodingMode;
+uniform float encodingMode;
 
 float srgbOetf(float x)
 {
@@ -145,19 +145,19 @@ vec3 normalizedBackground(vec3 c)
 
 float perceptualLuma(vec3 c)
 {
-    vec3 n = normalizedBackground(c);
-    if (encodingMode == 1) {
-        n = vec3(srgbOetf(n.r), srgbOetf(n.g), srgbOetf(n.b));
-    }
-    return dot(n, vec3(0.2126, 0.7152, 0.0722));
+    // Luma in the buffer's encoded domain. Good enough for black/white outline
+    // contrast decisions; the exact encoding only matters for the inversion itself.
+    return dot(c, vec3(0.2126, 0.7152, 0.0722));
 }
 
 vec3 invertBackground(vec3 c)
 {
     vec3 n = normalizedBackground(c);
-    if (encodingMode == 0) {
+    if (encodingMode <= 0.5) {
+        // Gamma-like encoding: the complement in the encoded domain.
         return (1.0 - n) * whiteLevel;
     }
+    // Linear light: complement perceptually, around the white level.
     vec3 s = vec3(srgbOetf(n.r), srgbOetf(n.g), srgbOetf(n.b));
     vec3 i = 1.0 - s;
     return vec3(srgbEotf(i.r), srgbEotf(i.g), srgbEotf(i.b)) * whiteLevel;
@@ -165,8 +165,9 @@ vec3 invertBackground(vec3 c)
 )GLSL";
 
         // The quad is a static unit square; its place on screen comes from uniforms, so no
-        // vertex data is uploaded per frame. The average brightness under the cursor is
-        // computed here, once per vertex (6 times), instead of once per fragment.
+        // vertex data is uploaded per frame. Background brightness is sampled per-pixel in
+        // the fragment shader so the outline color tracks local background brightness,
+        // avoiding abrupt black-to-white transitions across gradients.
         const char *kAdaptiveVertex = R"GLSL(
 in vec2 position;
 in vec2 texcoord;
@@ -179,11 +180,9 @@ uniform vec2 cursorSize;
 uniform vec2 backgroundOrigin;
 uniform vec2 backgroundSize;
 uniform mat4 backgroundTextureMatrix;
-uniform sampler2D backgroundSampler;
 
 out vec2 cursorUv;
 out vec2 backgroundUv;
-flat out float averageLuma;
 
 void main()
 {
@@ -192,24 +191,12 @@ void main()
     cursorUv = (device - cursorOrigin) / cursorSize;
     vec2 rawBackground = (device - backgroundOrigin) / backgroundSize;
     backgroundUv = (backgroundTextureMatrix * vec4(rawBackground, 0.0, 1.0)).xy;
-
-    float sum = 0.0;
-    for (int j = 0; j < 4; ++j) {
-        for (int i = 0; i < 4; ++i) {
-            vec2 tap = cursorOrigin + (vec2(float(i), float(j)) + 0.5) / 4.0 * cursorSize;
-            vec2 uv = clamp((tap - backgroundOrigin) / backgroundSize, 0.0, 1.0);
-            vec3 c = textureLod(backgroundSampler, (backgroundTextureMatrix * vec4(uv, 0.0, 1.0)).xy, 0.0).rgb;
-            sum += perceptualLuma(c);
-        }
-    }
-    averageLuma = sum / 16.0;
 }
 )GLSL";
 
         const char *kAdaptiveFragment = R"GLSL(
 in vec2 cursorUv;
 in vec2 backgroundUv;
-flat in float averageLuma;
 
 out vec4 fragColor;
 
@@ -217,6 +204,7 @@ uniform sampler2D cursorSampler;
 uniform sampler2D backgroundSampler;
 uniform mat4 cursorTextureMatrix;
 uniform vec2 cursorSize;
+uniform vec2 cursorTexelSize;
 uniform float alphaThreshold;
 uniform float outlineRadius;
 
@@ -224,36 +212,106 @@ const vec2 DIRS[8] = vec2[8](
     vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
     vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071), vec2(0.7071, -0.7071), vec2(-0.7071, -0.7071));
 
-float coverage(vec2 uv)
+const float fragmentAlphaCutoff = 0.002;
+const float coreAlphaCutoff = 0.035;
+const float outlineSeedCutoff = 0.12;
+
+bool outsideCursor(vec2 uv)
 {
-    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+    return any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)));
+}
+
+float rawCursorAlpha(vec2 uv)
+{
+    // Padding belongs to the output quad, not to the native cursor image.
+    // Clamping here would smear an opaque edge texel through that padding.
+    if (outsideCursor(uv)) {
         return 0.0;
     }
     return texture(cursorSampler, (cursorTextureMatrix * vec4(uv, 0.0, 1.0)).xy).a;
 }
 
-void main()
+float coreAlphaAt(vec2 uv)
 {
-    if (coverage(cursorUv) >= alphaThreshold) {
-        // Inside the cursor: the complement of the background pixel.
-        fragColor = vec4(invertBackground(texture(backgroundSampler, backgroundUv).rgb), 1.0);
-        return;
+    float alpha = rawCursorAlpha(uv);
+    return alpha >= coreAlphaCutoff ? alpha : 0.0;
+}
+
+float outlineSeedAlphaAt(vec2 uv)
+{
+    float alpha = rawCursorAlpha(uv);
+    return alpha >= outlineSeedCutoff ? alpha : 0.0;
+}
+
+float dilatedAlpha(vec2 uv, float radius)
+{
+    radius = clamp(radius, 0.0, 8.0);
+    if (radius <= 0.001) {
+        return 0.0;
     }
 
-    // Just outside the cursor: black or white, whichever contrasts with the average
-    // background. With a hard threshold the contrast is never below one half.
-    vec2 px = 1.0 / cursorSize;
-    bool ring = false;
-    for (int i = 0; i < 8 && !ring; ++i) {
-        ring = coverage(cursorUv + DIRS[i] * outlineRadius * px) >= alphaThreshold;
-        if (!ring && outlineRadius > 1.5) {
-            ring = coverage(cursorUv + DIRS[i] * outlineRadius * 0.5 * px) >= alphaThreshold;
+    float result = outlineSeedAlphaAt(uv);
+    // Integer logical offsets fill a continuous disk through the validated
+    // 0..8 range. The exact-radius directional samples preserve useful
+    // subpixel coverage for fractional widths such as 0.25 and 1.5.
+    for (int y = -8; y <= 8; ++y) {
+        for (int x = -8; x <= 8; ++x) {
+            vec2 logicalOffset = vec2(float(x), float(y));
+            float distanceFromCore = length(logicalOffset);
+            if (distanceFromCore > 0.0 && distanceFromCore <= radius + 0.001) {
+                result = max(result,
+                             outlineSeedAlphaAt(uv + logicalOffset * cursorTexelSize));
+            }
         }
     }
-    if (!ring) {
+    for (int i = 0; i < 8; ++i) {
+        result = max(result,
+                     outlineSeedAlphaAt(uv + DIRS[i] * cursorTexelSize * radius));
+    }
+    return result;
+}
+
+vec4 sourceOver(vec4 top, vec4 bottom)
+{
+    return top + bottom * (1.0 - top.a);
+}
+
+void main()
+{
+    float coreAlpha = coreAlphaAt(cursorUv);
+    bool hasOutline = outlineRadius > 0.001;
+    if (!hasOutline && coreAlpha <= fragmentAlphaCutoff) {
         discard;
     }
-    fragColor = vec4(averageLuma > 0.5 ? vec3(0.0) : whiteLevel, 1.0);
+
+    // Sample the background once; reuse it for both inversion and outline color.
+    vec3 bg = texture(backgroundSampler, backgroundUv).rgb;
+
+    vec4 coreLayer = vec4(0.0);
+    vec4 outlineLayer = vec4(0.0);
+
+    if (coreAlpha >= alphaThreshold) {
+        // Inside the cursor: draw the complement of the background.
+        coreLayer = vec4(invertBackground(bg), coreAlpha);
+    }
+
+    if (hasOutline && coreAlpha < 1.0) {
+        float outerAlpha = dilatedAlpha(cursorUv, outlineRadius);
+        if (outerAlpha > 0.001) {
+            // Per-pixel outline color: black on light backgrounds, white on dark ones.
+            float luma = perceptualLuma(bg);
+            vec3 outlineColor = luma > 0.5 ? vec3(0.0) : whiteLevel;
+            outlineLayer = vec4(outlineColor * outerAlpha, outerAlpha);
+        }
+    }
+
+    // Compose the native-mask core over the outline, then KWin's
+    // GL_ONE/GL_ONE_MINUS_SRC_ALPHA blend puts this premultiplied result over
+    // the already painted screen.
+    fragColor = sourceOver(coreLayer, outlineLayer);
+    if (fragColor.a <= fragmentAlphaCutoff) {
+        discard;
+    }
 }
 )GLSL";
 
@@ -662,9 +720,11 @@ void main()
         if (m_adaptiveShader && m_unitQuad) {
             return true;
         }
+        // encodingMode is a float uniform (not int) to avoid GLSL ES per-stage default
+        // precision mismatches on int uniforms, which caused shader link failures.
         QByteArray vertex = QByteArray("#version 140\n") + kAdaptiveHelpers + kAdaptiveVertex;
         QByteArray fragment = QByteArray("#version 140\n") + kAdaptiveHelpers + kAdaptiveFragment;
-        auto shader = ShaderManager::instance()->generateCustomShader(ShaderTraits{}, vertex, fragment);
+        auto shader = ShaderManager::instance()->loadShaderFromCode(vertex, fragment);
         if (!shader) {
             return false;
         }
@@ -815,6 +875,7 @@ void main()
         s->setUniform("quadSize", QVector2D(visible.width() * scale, visible.height() * scale));
         s->setUniform("cursorOrigin", QVector2D(devicePos));
         s->setUniform("cursorSize", QVector2D(deviceSize.width(), deviceSize.height()));
+        s->setUniform("cursorTexelSize", QVector2D(1.0f / deviceSize.width(), 1.0f / deviceSize.height()));
         s->setUniform("backgroundOrigin", QVector2D(copy.x() * scale, copy.y() * scale));
         s->setUniform("backgroundSize", QVector2D(copy.width() * scale, copy.height() * scale));
         s->setUniform("cursorTextureMatrix", m_cursorFullTexture->matrix(NormalizedCoordinates));
@@ -824,7 +885,7 @@ void main()
         s->setUniform("alphaThreshold", float(m_invertThreshold - 0.5) / 255.0f);
         s->setUniform("outlineRadius", float(std::max<qreal>(1.0, std::round(m_outlineWidth * scale))));
         s->setUniform("whiteLevel", m_whiteLevel);
-        s->setUniform("encodingMode", m_encodingMode);
+        s->setUniform("encodingMode", float(m_encodingMode));
 
         glActiveTexture(GL_TEXTURE0);
         m_cursorFullTexture->bind();
