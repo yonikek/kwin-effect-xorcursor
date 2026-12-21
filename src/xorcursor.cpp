@@ -8,7 +8,9 @@
 #include <core/rendertarget.h>
 #include <core/renderviewport.h>
 #include <effect/effecthandler.h>
+#include <opengl/glframebuffer.h>
 #include <opengl/glshader.h>
+#include <opengl/glshadermanager.h>
 #include <opengl/gltexture.h>
 #include <opengl/glutils.h>
 #include <opengl/glvertexbuffer.h>
@@ -20,6 +22,7 @@
 #include <QMatrix4x4>
 
 #include <algorithm>
+#include <cmath>
 
 namespace KWin
 {
@@ -115,6 +118,144 @@ namespace KWin
         {
             repaintImpl(effects, r, 0);
         }
+
+        // ---- Adaptive outline shaders (compiled only when the option is enabled) ----
+        // Shared by both stages: how to invert a background pixel and how bright it looks.
+        // Mode 0: the buffer holds a gamma-like encoding (sRGB, gamma 2.2, BT.1886), so the
+        // complement is taken in the encoded domain. Mode 1: the buffer is linear light
+        // (HDR compositing), so the complement is taken perceptually, around the white level.
+        const char *kAdaptiveHelpers = R"GLSL(
+uniform vec3 whiteLevel;
+uniform int encodingMode;
+
+float srgbOetf(float x)
+{
+    return x <= 0.0031308 ? 12.92 * x : 1.055 * pow(x, 1.0 / 2.4) - 0.055;
+}
+
+float srgbEotf(float x)
+{
+    return x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+}
+
+vec3 normalizedBackground(vec3 c)
+{
+    return clamp(c / max(whiteLevel, vec3(1e-6)), 0.0, 1.0);
+}
+
+float perceptualLuma(vec3 c)
+{
+    vec3 n = normalizedBackground(c);
+    if (encodingMode == 1) {
+        n = vec3(srgbOetf(n.r), srgbOetf(n.g), srgbOetf(n.b));
+    }
+    return dot(n, vec3(0.2126, 0.7152, 0.0722));
+}
+
+vec3 invertBackground(vec3 c)
+{
+    vec3 n = normalizedBackground(c);
+    if (encodingMode == 0) {
+        return (1.0 - n) * whiteLevel;
+    }
+    vec3 s = vec3(srgbOetf(n.r), srgbOetf(n.g), srgbOetf(n.b));
+    vec3 i = 1.0 - s;
+    return vec3(srgbEotf(i.r), srgbEotf(i.g), srgbEotf(i.b)) * whiteLevel;
+}
+)GLSL";
+
+        // The quad is a static unit square; its place on screen comes from uniforms, so no
+        // vertex data is uploaded per frame. The average brightness under the cursor is
+        // computed here, once per vertex (6 times), instead of once per fragment.
+        const char *kAdaptiveVertex = R"GLSL(
+in vec2 position;
+in vec2 texcoord;
+
+uniform mat4 modelViewProjectionMatrix;
+uniform vec2 quadOrigin;
+uniform vec2 quadSize;
+uniform vec2 cursorOrigin;
+uniform vec2 cursorSize;
+uniform vec2 backgroundOrigin;
+uniform vec2 backgroundSize;
+uniform mat4 backgroundTextureMatrix;
+uniform sampler2D backgroundSampler;
+
+out vec2 cursorUv;
+out vec2 backgroundUv;
+flat out float averageLuma;
+
+void main()
+{
+    vec2 device = quadOrigin + position * quadSize;
+    gl_Position = modelViewProjectionMatrix * vec4(device, 0.0, 1.0);
+    cursorUv = (device - cursorOrigin) / cursorSize;
+    vec2 rawBackground = (device - backgroundOrigin) / backgroundSize;
+    backgroundUv = (backgroundTextureMatrix * vec4(rawBackground, 0.0, 1.0)).xy;
+
+    float sum = 0.0;
+    for (int j = 0; j < 4; ++j) {
+        for (int i = 0; i < 4; ++i) {
+            vec2 tap = cursorOrigin + (vec2(float(i), float(j)) + 0.5) / 4.0 * cursorSize;
+            vec2 uv = clamp((tap - backgroundOrigin) / backgroundSize, 0.0, 1.0);
+            vec3 c = textureLod(backgroundSampler, (backgroundTextureMatrix * vec4(uv, 0.0, 1.0)).xy, 0.0).rgb;
+            sum += perceptualLuma(c);
+        }
+    }
+    averageLuma = sum / 16.0;
+}
+)GLSL";
+
+        const char *kAdaptiveFragment = R"GLSL(
+in vec2 cursorUv;
+in vec2 backgroundUv;
+flat in float averageLuma;
+
+out vec4 fragColor;
+
+uniform sampler2D cursorSampler;
+uniform sampler2D backgroundSampler;
+uniform mat4 cursorTextureMatrix;
+uniform vec2 cursorSize;
+uniform float alphaThreshold;
+uniform float outlineRadius;
+
+const vec2 DIRS[8] = vec2[8](
+    vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
+    vec2(0.7071, 0.7071), vec2(-0.7071, 0.7071), vec2(0.7071, -0.7071), vec2(-0.7071, -0.7071));
+
+float coverage(vec2 uv)
+{
+    if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) {
+        return 0.0;
+    }
+    return texture(cursorSampler, (cursorTextureMatrix * vec4(uv, 0.0, 1.0)).xy).a;
+}
+
+void main()
+{
+    if (coverage(cursorUv) >= alphaThreshold) {
+        // Inside the cursor: the complement of the background pixel.
+        fragColor = vec4(invertBackground(texture(backgroundSampler, backgroundUv).rgb), 1.0);
+        return;
+    }
+
+    // Just outside the cursor: black or white, whichever contrasts with the average
+    // background. With a hard threshold the contrast is never below one half.
+    vec2 px = 1.0 / cursorSize;
+    bool ring = false;
+    for (int i = 0; i < 8 && !ring; ++i) {
+        ring = coverage(cursorUv + DIRS[i] * outlineRadius * px) >= alphaThreshold;
+        if (!ring && outlineRadius > 1.5) {
+            ring = coverage(cursorUv + DIRS[i] * outlineRadius * 0.5 * px) >= alphaThreshold;
+        }
+    }
+    if (!ring) {
+        discard;
+    }
+    fragColor = vec4(averageLuma > 0.5 ? vec3(0.0) : whiteLevel, 1.0);
+}
+)GLSL";
 
         // Retry schedule after a failure to draw the cursor.
         constexpr int kInitialRetryMs = 1000;
@@ -214,6 +355,9 @@ namespace KWin
         m_invertThreshold = threshold;
         m_drawTranslucent = translucent;
         m_invertClientCursors = settings->invertClientCursors();
+        m_adaptiveOutline = settings->adaptiveOutline();
+        m_outlineWidth = std::clamp(settings->outlineWidth(), 1, 4);
+        m_adaptiveBroken = false; // a changed setup deserves another attempt
         refreshCursorHidingEffects();
 
         // Reconfigure is rare; unconditionally rebuild the mask next time instead
@@ -350,7 +494,16 @@ namespace KWin
         m_mask = XorCursorDetail::CursorMask::build(image, m_invertThreshold, m_drawTranslucent);
         m_buffersDirty = true; // cleared while painting, with GL current
         m_restDirty = true; // the texture is (re)created while painting, with GL current
+        m_cursorFullDirty = true;
         return true;
+    }
+
+    int XorCursorEffect::cursorMargin() const
+    {
+        // 1px covers sub-pixel rounding. The adaptive outline additionally reads and
+        // draws up to its width around the cursor, and all of that must be freshly
+        // recomposed each frame.
+        return m_adaptiveOutline ? m_outlineWidth + 2 : 1;
     }
 
     QRect XorCursorEffect::damageRect() const
@@ -359,8 +512,9 @@ namespace KWin
             return QRect();
         }
         const QRectF rect(effects->cursorPos() - m_hotSpot, m_logicalSize);
-        // Rounded outward, plus a margin for sub-pixel rounding at fractional scales.
-        return rect.toAlignedRect().adjusted(-1, -1, 1, 1);
+        // Rounded outward, plus a margin (see cursorMargin()).
+        const int margin = cursorMargin();
+        return rect.toAlignedRect().adjusted(-margin, -margin, margin, margin);
     }
 
     void XorCursorEffect::scheduleRepaint(bool force)
@@ -503,6 +657,190 @@ namespace KWin
         hideRealCursor();
     }
 
+    bool XorCursorEffect::ensureAdaptiveResources()
+    {
+        if (m_adaptiveShader && m_unitQuad) {
+            return true;
+        }
+        QByteArray vertex = QByteArray("#version 140\n") + kAdaptiveHelpers + kAdaptiveVertex;
+        QByteArray fragment = QByteArray("#version 140\n") + kAdaptiveHelpers + kAdaptiveFragment;
+        auto shader = ShaderManager::instance()->generateCustomShader(ShaderTraits{}, vertex, fragment);
+        if (!shader) {
+            return false;
+        }
+
+        auto quad = std::make_unique<GLVertexBuffer>(GLVertexBuffer::Static);
+        const std::array<GLVertex2D, 6> vertices = {
+            GLVertex2D{QVector2D(0, 0), QVector2D(0, 0)},
+            GLVertex2D{QVector2D(1, 0), QVector2D(1, 0)},
+            GLVertex2D{QVector2D(1, 1), QVector2D(1, 1)},
+            GLVertex2D{QVector2D(0, 0), QVector2D(0, 0)},
+            GLVertex2D{QVector2D(1, 1), QVector2D(1, 1)},
+            GLVertex2D{QVector2D(0, 1), QVector2D(0, 1)},
+        };
+        quad->setVertices(vertices);
+
+        m_adaptiveShader = std::move(shader);
+        m_unitQuad = std::move(quad);
+        m_adaptiveResources = true;
+        return true;
+    }
+
+    void XorCursorEffect::releaseAdaptiveResources()
+    {
+        // Called while painting (GL context current) once the option has been turned off.
+        m_backgroundFramebuffer.reset();
+        m_backgroundTexture.reset();
+        m_cursorFullTexture.reset();
+        m_unitQuad.reset();
+        m_adaptiveShader.reset();
+        m_backgroundTextureSize = QSize();
+        m_cursorFullDirty = true;
+        m_whiteFor = nullptr;
+        m_adaptiveResources = false;
+    }
+
+    bool XorCursorEffect::paintAdaptive(const RenderTarget &renderTarget, const RenderViewport &viewport,
+                                        const QPointF &global, const QPoint &devicePos, const QSize &deviceSize,
+                                        qreal scale, const QRectF &outputLogical)
+    {
+        // ---- Encoding support. Linear and gamma-like buffers are handled; anything else
+        // ---- (PQ, HLG) uses the plain path rather than guessing.
+        const auto &description = renderTarget.colorDescription();
+        if (!description) {
+            return false;
+        }
+        int mode;
+        switch (description->transferFunction().type) {
+        case TransferFunction::sRGB:
+        case TransferFunction::gamma22:
+        case TransferFunction::BT1886:
+            mode = 0;
+            break;
+        case TransferFunction::linear:
+            mode = 1;
+            break;
+        default:
+            return false;
+        }
+        if (m_whiteFor != description.get() || m_encodingMode != mode) {
+            // The same transform KWin applies to colours: sRGB white in this buffer's units.
+            const QVector3D white = ColorDescription::sRGB->mapTo(QVector3D(1, 1, 1), *description, RenderingIntent::Perceptual);
+            if (!(white.x() > 0.0f && white.y() > 0.0f && white.z() > 0.0f)) {
+                return false;
+            }
+            m_whiteLevel = white;
+            m_whiteFor = description.get();
+            m_encodingMode = mode;
+        }
+
+        // ---- Geometry, in integer logical pixels. The copied area is the cursor plus its
+        // ---- outline, shifted inwards at screen edges so its size never changes there.
+        const int pad = m_outlineWidth + 1;
+        const QRect output = outputLogical.toAlignedRect();
+        const QRect padded = QRectF(global, m_logicalSize).toAlignedRect().adjusted(-pad, -pad, pad, pad);
+        const QRect visible = padded.intersected(output);
+        if (visible.isEmpty()) {
+            return true; // nothing of the cursor is on this output
+        }
+        const QSize copySize = padded.size().boundedTo(output.size());
+        const QRect copy(QPoint(std::clamp(padded.x(), output.left(), output.right() + 1 - copySize.width()),
+                                std::clamp(padded.y(), output.top(), output.bottom() + 1 - copySize.height())),
+                         copySize);
+
+        const Rect copyRect(copy);
+        const Rect textureRect = viewport.mapToRenderTargetTexture(copyRect);
+        const QSize textureSize = textureRect.size();
+        if (textureSize.isEmpty()) {
+            return false;
+        }
+
+        // ---- Prepare everything before touching any GL state.
+        if (!ensureAdaptiveResources()) {
+            m_adaptiveBroken = true;
+            return false;
+        }
+        if (!m_cursorFullTexture || m_cursorFullDirty) {
+            m_cursorFullTexture = GLTexture::upload(m_image.convertToFormat(QImage::Format_ARGB32_Premultiplied));
+            if (!m_cursorFullTexture) {
+                return false;
+            }
+            m_cursorFullTexture->setFilter(GL_LINEAR);
+            m_cursorFullTexture->setWrapMode(GL_CLAMP_TO_EDGE);
+            m_cursorFullDirty = false;
+        }
+        // Float buffers get a half-float copy so HDR values are neither clamped nor quantised.
+        const bool floatTarget = !boundFramebufferIsFixedPoint();
+        if (!m_backgroundTexture || m_backgroundTextureSize != textureSize || m_backgroundFloat != floatTarget) {
+            m_backgroundFramebuffer.reset();
+            m_backgroundTexture = GLTexture::allocate(floatTarget ? GL_RGBA16F : GL_RGBA8, textureSize);
+            if (!m_backgroundTexture) {
+                m_adaptiveBroken = true;
+                return false;
+            }
+            m_backgroundTexture->setFilter(GL_LINEAR);
+            m_backgroundTexture->setWrapMode(GL_CLAMP_TO_EDGE);
+            m_backgroundFramebuffer = std::make_unique<GLFramebuffer>(m_backgroundTexture.get());
+            if (!m_backgroundFramebuffer->valid()) {
+                m_backgroundFramebuffer.reset();
+                m_backgroundTexture.reset();
+                m_adaptiveBroken = true;
+                return false;
+            }
+            m_backgroundTextureSize = textureSize;
+            m_backgroundFloat = floatTarget;
+        }
+
+        // One copy of just the cursor area: this is the whole per-frame cost of reading
+        // the background.
+        if (!m_backgroundFramebuffer->blitFromRenderTarget(renderTarget, viewport, copyRect, Rect(QPoint(0, 0), textureSize))) {
+            return false;
+        }
+
+        // Everything needed is ready: if the real cursor was given back after an earlier
+        // failure, hide it again now that our drawing replaces it.
+        if (m_failed) {
+            leaveFailedState();
+        }
+
+        BlendStateGuard guard;
+        glEnable(GL_BLEND);
+        glBlendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        glBlendFuncSeparate(GL_ONE, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+
+        ShaderManager::instance()->pushShader(m_adaptiveShader.get());
+        GLShader *s = m_adaptiveShader.get();
+        s->setUniform(GLShader::Mat4Uniform::ModelViewProjectionMatrix, viewport.projectionMatrix());
+        s->setUniform("quadOrigin", QVector2D(visible.x() * scale, visible.y() * scale));
+        s->setUniform("quadSize", QVector2D(visible.width() * scale, visible.height() * scale));
+        s->setUniform("cursorOrigin", QVector2D(devicePos));
+        s->setUniform("cursorSize", QVector2D(deviceSize.width(), deviceSize.height()));
+        s->setUniform("backgroundOrigin", QVector2D(copy.x() * scale, copy.y() * scale));
+        s->setUniform("backgroundSize", QVector2D(copy.width() * scale, copy.height() * scale));
+        s->setUniform("cursorTextureMatrix", m_cursorFullTexture->matrix(NormalizedCoordinates));
+        s->setUniform("backgroundTextureMatrix", m_backgroundTexture->matrix(NormalizedCoordinates));
+        s->setUniform("cursorSampler", 0);
+        s->setUniform("backgroundSampler", 1);
+        s->setUniform("alphaThreshold", float(m_invertThreshold - 0.5) / 255.0f);
+        s->setUniform("outlineRadius", float(std::max<qreal>(1.0, std::round(m_outlineWidth * scale))));
+        s->setUniform("whiteLevel", m_whiteLevel);
+        s->setUniform("encodingMode", m_encodingMode);
+
+        glActiveTexture(GL_TEXTURE0);
+        m_cursorFullTexture->bind();
+        glActiveTexture(GL_TEXTURE1);
+        m_backgroundTexture->bind();
+
+        m_unitQuad->render(GL_TRIANGLES);
+
+        m_backgroundTexture->unbind();
+        glActiveTexture(GL_TEXTURE0);
+        m_cursorFullTexture->unbind();
+
+        ShaderManager::instance()->popShader();
+        return true;
+    }
+
     void XorCursorEffect::ensureRestTexture()
     {
         if (!m_restDirty) {
@@ -562,10 +900,23 @@ namespace KWin
         // puts the cursor into every frame's paint region, so this is a safety net that
         // also holds if another effect narrows the region. deviceRegion is in device
         // coordinates, so map the cursor rect with the viewport's own conversion.
+        const int guardPad = cursorMargin() - 1; // 0 unless the adaptive outline is on
         const Rect cursorDeviceRect = viewport.mapToDeviceCoordinatesAligned(
-            Rect(QRectF(global, m_logicalSize).toAlignedRect()));
+            Rect(QRectF(global, m_logicalSize).toAlignedRect().adjusted(-guardPad, -guardPad, guardPad, guardPad)));
         if (!deviceRegion.intersects(cursorDeviceRect)) {
             return PaintResult::Skipped;
+        }
+
+        // The adaptive outline is an opt-in extra: when it is off, the only cost is this
+        // check. When it can't be used (unsupported encoding, a failed resource), the plain
+        // path below draws the cursor exactly as without the option.
+        if (!m_adaptiveOutline) {
+            if (m_adaptiveResources) {
+                releaseAdaptiveResources();
+            }
+        } else if (!m_adaptiveBroken && m_mask.hasInvertedPixels()
+                   && paintAdaptive(renderTarget, viewport, global, devicePos, deviceSize, scale, outputLogical)) {
+            return PaintResult::Drawn;
         }
 
         // --- Prepare everything first, before any GL state changes, so that a failure

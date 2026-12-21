@@ -35,6 +35,16 @@ XOR cursor effect for KDE Plasma
   *Also invert cursors provided by applications* off (`InvertClientCursors=false`),
   KWin draws them exactly as the application made them. Theme cursors are always
   inverted. Default: off; turn it on to invert application cursors as well.
+- **Adaptive outline (opt-in, off by default).** Plain inversion disappears on
+  mid-grey or finely mixed backgrounds. With *Draw a black or white outline that
+  contrasts with the background* on, the inverted cursor gets an outline (width
+  1-4 logical pixels) that is black on light backgrounds and white on dark ones, so
+  the cursor is never lost. It copies the small area under the cursor into a
+  texture once per frame and draws the result in a single pass, with the inverse
+  computed in the display's own encoding (gamma-like and linear/HDR buffers; other
+  encodings such as PQ fall back to plain inversion). Translucent cursor parts are
+  not drawn while it is on. When the option is off none of this exists: no shader,
+  no texture, no copy.
 - **Respects "no cursor".** When a client asks for no cursor (a VM viewer with
   absolute tablet input, a game), nothing is drawn, just as KWin itself would
   draw nothing, and direct scanout is allowed again.

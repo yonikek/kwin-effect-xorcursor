@@ -10,7 +10,9 @@
 #include <QList>
 #include <QPointF>
 #include <QRect>
+#include <QSize>
 #include <QSizeF>
+#include <QVector3D>
 
 #include <QPointer>
 
@@ -22,6 +24,9 @@
 namespace KWin
 {
 
+    class ColorDescription;
+    class GLFramebuffer;
+    class GLShader;
     class GLTexture;
     class GLVertexBuffer;
 
@@ -54,6 +59,8 @@ namespace KWin
     private:
         bool refreshCursorImage();
         QRect damageRect() const;
+        // Logical pixels around the cursor that are recomposed with it every frame.
+        int cursorMargin() const;
         void scheduleRepaint(bool force);
         void hideRealCursor();
         void showRealCursor();
@@ -70,6 +77,12 @@ namespace KWin
             Failed,
         };
         PaintResult paintCursor(const RenderTarget &renderTarget, const RenderViewport &viewport, const Region &deviceRegion);
+        // Adaptive outline (opt-in): everything below only exists while the option is on.
+        bool paintAdaptive(const RenderTarget &renderTarget, const RenderViewport &viewport,
+                           const QPointF &global, const QPoint &devicePos, const QSize &deviceSize,
+                           qreal scale, const QRectF &outputLogical);
+        bool ensureAdaptiveResources();
+        void releaseAdaptiveResources();
         bool retryDue() const;
         void enterFailedState();
         void leaveFailedState();
@@ -78,6 +91,8 @@ namespace KWin
         int m_invertThreshold = 255;
         bool m_drawTranslucent = true;
         bool m_invertClientCursors = false;
+        bool m_adaptiveOutline = false;
+        int m_outlineWidth = 1; // logical pixels
 
         // True while a client-provided cursor is left to KWin (InvertClientCursors off):
         // the real cursor is shown and we draw nothing.
@@ -109,6 +124,22 @@ namespace KWin
         // unloaded.
         std::array<QPointer<Effect>, 2> m_cursorEffects;
         int m_lookupTicks = 0;
+
+        // --- adaptive outline resources (all empty while the option is off) ---
+        std::unique_ptr<GLShader> m_adaptiveShader;
+        std::unique_ptr<GLVertexBuffer> m_unitQuad;
+        std::unique_ptr<GLTexture> m_cursorFullTexture;
+        std::unique_ptr<GLTexture> m_backgroundTexture;
+        std::unique_ptr<GLFramebuffer> m_backgroundFramebuffer;
+        QSize m_backgroundTextureSize;
+        bool m_backgroundFloat = false;
+        bool m_cursorFullDirty = true;
+        bool m_adaptiveResources = false; // something above has been created
+        bool m_adaptiveBroken = false;    // shader or allocation failed: stay on the plain path
+        // White level in the render target's encoding, cached per colour description
+        const ColorDescription *m_whiteFor = nullptr;
+        QVector3D m_whiteLevel;
+        int m_encodingMode = 0; // 0: gamma-like encoding, 1: linear
 
         // --- fail-closed state ---
         // When we cannot draw the cursor we give the real one back instead of leaving

@@ -20,5 +20,16 @@
                  apps, ...). When off, KWin draws those cursors as the application made them. -->
             <default>false</default>
         </entry>
+        <entry name="AdaptiveOutline" type="Bool">
+            <!-- Draw a black or white outline around the inverted cursor, chosen from the
+                 brightness of the background, so it stays visible on grey backgrounds. -->
+            <default>false</default>
+        </entry>
+        <entry name="OutlineWidth" type="Int">
+            <!-- Outline width in logical pixels -->
+            <default>1</default>
+            <min>1</min>
+            <max>4</max>
+        </entry>
     </group>
 </kcfg>
