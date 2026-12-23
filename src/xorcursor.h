@@ -93,6 +93,7 @@ namespace KWin
         bool m_invertClientCursors = false;
         bool m_adaptiveOutline = false;
         int m_outlineWidth = 1; // logical pixels
+        bool m_outlineInside = false; // outline grows inwards from the cursor's edge
 
         // True while a client-provided cursor is left to KWin (InvertClientCursors off):
         // the real cursor is shown and we draw nothing.

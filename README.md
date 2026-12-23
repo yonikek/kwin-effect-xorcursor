@@ -45,6 +45,10 @@ XOR cursor effect for KDE Plasma
   encodings such as PQ fall back to plain inversion). Translucent cursor parts are
   not drawn while it is on. When the option is off none of this exists: no shader,
   no texture, no copy.
+- **Outline placement.** *Draw the outline inside the cursor's edge*
+  (`OutlineInside`, default off) turns the outline inwards: it replaces the
+  cursor's outermost pixels instead of surrounding it, so the cursor keeps its
+  size.
 - **Respects "no cursor".** When a client asks for no cursor (a VM viewer with
   absolute tablet input, a game), nothing is drawn, just as KWin itself would
   draw nothing, and direct scanout is allowed again.

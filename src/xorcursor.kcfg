@@ -31,5 +31,10 @@
             <min>1</min>
             <max>4</max>
         </entry>
+        <entry name="OutlineInside" type="Bool">
+            <!-- Draw the adaptive outline inwards from the cursor's edge instead of
+                 outwards around it -->
+            <default>false</default>
+        </entry>
     </group>
 </kcfg>

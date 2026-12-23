@@ -212,6 +212,7 @@ uniform vec2 cursorSize;
 uniform vec2 cursorTexelSize;
 uniform float alphaThreshold;
 uniform float outlineRadius;
+uniform float outlineInside;
 
 const vec2 DIRS[8] = vec2[8](
     vec2(1.0, 0.0), vec2(-1.0, 0.0), vec2(0.0, 1.0), vec2(0.0, -1.0),
@@ -282,8 +283,54 @@ vec4 sourceOver(vec4 top, vec4 bottom)
     return top + bottom * (1.0 - top.a);
 }
 
+// Inward variant: the outline replaces the outermost pixels of the cursor itself, so
+// nothing outside the cursor's silhouette is touched.
+bool nearCursorEdge(vec2 uv, float radius)
+{
+    int reach = int(ceil(radius));
+    for (int y = -reach; y <= reach; ++y) {
+        for (int x = -reach; x <= reach; ++x) {
+            vec2 offset = vec2(float(x), float(y));
+            float distanceFromPixel = length(offset);
+            if (distanceFromPixel > 0.0 && distanceFromPixel <= radius + 0.001
+                && rawCursorAlpha(uv + offset * cursorTexelSize) < alphaThreshold) {
+                return true;
+            }
+        }
+    }
+    for (int i = 0; i < 8; ++i) {
+        if (rawCursorAlpha(uv + DIRS[i] * cursorTexelSize * radius) < alphaThreshold) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void drawInwardOutline()
+{
+    // Partly transparent pixels of at least half coverage are the anti-aliased edge;
+    // fainter ones (drop shadows) are left alone.
+    float alpha = rawCursorAlpha(cursorUv);
+    if (alpha < min(0.5, alphaThreshold)) {
+        discard;
+    }
+    vec3 bg = texture(backgroundSampler, backgroundUv).rgb;
+    vec3 colour;
+    if (alpha < alphaThreshold || nearCursorEdge(cursorUv, outlineRadius)) {
+        colour = perceptualLuma(bg) > 0.5 ? vec3(0.0) : whiteLevel;
+    } else {
+        colour = invertBackground(bg);
+    }
+    fragColor = vec4(colour * alpha, alpha); // premultiplied
+}
+
 void main()
 {
+    if (outlineInside > 0.5) {
+        drawInwardOutline();
+        return;
+    }
+
     float coreAlpha = coreAlphaAt(cursorUv);
     bool hasOutline = outlineRadius > 0.001;
     if (!hasOutline && coreAlpha <= fragmentAlphaCutoff) {
@@ -421,6 +468,7 @@ void main()
         m_invertClientCursors = settings->invertClientCursors();
         m_adaptiveOutline = settings->adaptiveOutline();
         m_outlineWidth = std::clamp(settings->outlineWidth(), 1, 4);
+        m_outlineInside = settings->outlineInside();
         m_adaptiveBroken = false; // a changed setup deserves another attempt
         refreshCursorHidingEffects();
 
@@ -567,7 +615,8 @@ void main()
         // 1px covers sub-pixel rounding. The adaptive outline additionally reads and
         // draws up to its width around the cursor, and all of that must be freshly
         // recomposed each frame.
-        return m_adaptiveOutline ? m_outlineWidth + 2 : 1;
+        // An inward outline stays within the cursor, so it needs no extra room.
+        return m_adaptiveOutline && !m_outlineInside ? m_outlineWidth + 2 : 1;
     }
 
     QRect XorCursorEffect::damageRect() const
@@ -802,7 +851,7 @@ void main()
 
         // ---- Geometry, in integer logical pixels. The copied area is the cursor plus its
         // ---- outline, shifted inwards at screen edges so its size never changes there.
-        const int pad = m_outlineWidth + 1;
+        const int pad = m_outlineInside ? 1 : m_outlineWidth + 1;
         const QRect output = outputLogical.toAlignedRect();
         const QRect padded = QRectF(global, m_logicalSize).toAlignedRect().adjusted(-pad, -pad, pad, pad);
         const QRect visible = padded.intersected(output);
@@ -889,6 +938,7 @@ void main()
         s->setUniform("cursorSampler", 0);
         s->setUniform("backgroundSampler", 1);
         s->setUniform("alphaThreshold", float(m_invertThreshold - 0.5) / 255.0f);
+        s->setUniform("outlineInside", m_outlineInside ? 1.0f : 0.0f);
         s->setUniform("outlineRadius", float(std::max<qreal>(1.0, std::round(m_outlineWidth * scale))));
         s->setUniform("whiteLevel", m_whiteLevel);
         s->setUniform("encodingMode", float(m_encodingMode));
