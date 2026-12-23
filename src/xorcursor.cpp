@@ -145,9 +145,14 @@ vec3 normalizedBackground(vec3 c)
 
 float perceptualLuma(vec3 c)
 {
-    // Luma in the buffer's encoded domain. Good enough for black/white outline
-    // contrast decisions; the exact encoding only matters for the inversion itself.
-    return dot(c, vec3(0.2126, 0.7152, 0.0722));
+    // Brightness as it looks, relative to the white level: on linear (HDR) buffers the
+    // raw value is neither relative to white nor perceptual, so a 0.5 decision on it
+    // would pick the wrong outline colour.
+    vec3 n = normalizedBackground(c);
+    if (encodingMode > 0.5) {
+        n = vec3(srgbOetf(n.r), srgbOetf(n.g), srgbOetf(n.b));
+    }
+    return dot(n, vec3(0.2126, 0.7152, 0.0722));
 }
 
 vec3 invertBackground(vec3 c)
@@ -251,11 +256,12 @@ float dilatedAlpha(vec2 uv, float radius)
     }
 
     float result = outlineSeedAlphaAt(uv);
-    // Integer logical offsets fill a continuous disk through the validated
-    // 0..8 range. The exact-radius directional samples preserve useful
+    // Integer offsets up to the radius fill a continuous disk (the loop only visits
+    // the square that can contain it). The exact-radius directional samples preserve useful
     // subpixel coverage for fractional widths such as 0.25 and 1.5.
-    for (int y = -8; y <= 8; ++y) {
-        for (int x = -8; x <= 8; ++x) {
+    int reach = int(ceil(radius));
+    for (int y = -reach; y <= reach; ++y) {
+        for (int x = -reach; x <= reach; ++x) {
             vec2 logicalOffset = vec2(float(x), float(y));
             float distanceFromCore = length(logicalOffset);
             if (distanceFromCore > 0.0 && distanceFromCore <= radius + 0.001) {
@@ -292,7 +298,7 @@ void main()
 
     if (coreAlpha >= alphaThreshold) {
         // Inside the cursor: draw the complement of the background.
-        coreLayer = vec4(invertBackground(bg), coreAlpha);
+        coreLayer = vec4(invertBackground(bg) * coreAlpha, coreAlpha); // premultiplied
     }
 
     if (hasOutline && coreAlpha < 1.0) {
