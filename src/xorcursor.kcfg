@@ -36,5 +36,9 @@
                  outwards around it -->
             <default>false</default>
         </entry>
+        <entry name="NativeCursorInFullscreen" type="Bool">
+            <!-- Show the normal cursor while a fullscreen window has focus -->
+            <default>false</default>
+        </entry>
     </group>
 </kcfg>

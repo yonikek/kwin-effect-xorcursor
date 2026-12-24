@@ -7,7 +7,7 @@
     <x>0</x>
     <y>0</y>
     <width>400</width>
-    <height>250</height>
+    <height>300</height>
    </rect>
   </property>
   <layout class="QFormLayout" name="formLayout">
@@ -58,81 +58,68 @@
     </widget>
    </item>
    <item row="3" column="0" colspan="2">
-    <widget class="QCheckBox" name="kcfg_AdaptiveOutline">
+    <widget class="QCheckBox" name="kcfg_NativeCursorInFullscreen">
      <property name="text">
+      <string>Use the normal cursor while a fullscreen window is focused</string>
+     </property>
+     <property name="whatsThis">
+      <string>Hands the cursor back to KWin while the focused window is fullscreen, for example in games and video players. This allows the hardware cursor and direct scanout.</string>
+     </property>
+    </widget>
+   </item>
+   <item row="4" column="0" colspan="2">
+    <widget class="QGroupBox" name="kcfg_AdaptiveOutline">
+     <property name="title">
       <string>Draw a black or white outline that contrasts with the background</string>
      </property>
-     <property name="checked">
-      <bool>false</bool>
-     </property>
-     <property name="whatsThis">
-      <string>Keeps the cursor visible on grey or mixed backgrounds, where a plain inversion can disappear. The outline is black on light backgrounds and white on dark ones. This reads the pixels under the cursor every frame, so it costs a little more than plain inversion; leave it off if you do not need it. Translucent cursor parts are not drawn while it is on.</string>
-     </property>
-    </widget>
-   </item>
-   <item row="4" column="0">
-    <widget class="QLabel" name="outlineWidthLabel">
-     <property name="enabled">
-      <bool>false</bool>
-     </property>
-     <property name="text">
-      <string>Outline width (pixels):</string>
-     </property>
-    </widget>
-   </item>
-   <item row="4" column="1">
-    <widget class="QSpinBox" name="kcfg_OutlineWidth">
-     <property name="enabled">
-      <bool>false</bool>
-     </property>
-     <property name="minimum">
-      <number>1</number>
-     </property>
-     <property name="maximum">
-      <number>4</number>
-     </property>
-     <property name="value">
-      <number>1</number>
-     </property>
-    </widget>
-   </item>
-   <item row="5" column="0" colspan="2">
-    <widget class="QCheckBox" name="kcfg_OutlineInside">
-     <property name="enabled">
-      <bool>false</bool>
-     </property>
-     <property name="text">
-      <string>Draw the outline inside the cursor's edge</string>
+     <property name="checkable">
+      <bool>true</bool>
      </property>
      <property name="checked">
       <bool>false</bool>
      </property>
      <property name="whatsThis">
-      <string>Off: the outline surrounds the cursor, making it slightly larger. On: the outline takes up the outermost pixels of the cursor itself, keeping its size. Very thin cursor shapes may then be all outline.</string>
+      <string>Keeps the cursor visible on grey or mixed backgrounds, where a plain inversion can disappear. The outline is black on light backgrounds and white on dark ones. This reads the pixels under the cursor every frame, so it costs a little more than plain inversion. Translucent cursor parts are not drawn while it is on.</string>
      </property>
+     <layout class="QFormLayout" name="outlineLayout">
+      <item row="0" column="0">
+       <widget class="QLabel" name="outlineWidthLabel">
+        <property name="text">
+         <string>Outline width (pixels):</string>
+        </property>
+        <property name="buddy">
+         <cstring>kcfg_OutlineWidth</cstring>
+        </property>
+       </widget>
+      </item>
+      <item row="0" column="1">
+       <widget class="QSpinBox" name="kcfg_OutlineWidth">
+        <property name="minimum">
+         <number>1</number>
+        </property>
+        <property name="maximum">
+         <number>4</number>
+        </property>
+        <property name="value">
+         <number>1</number>
+        </property>
+       </widget>
+      </item>
+      <item row="1" column="0" colspan="2">
+       <widget class="QCheckBox" name="kcfg_OutlineInside">
+        <property name="text">
+         <string>Draw the outline inside the cursor's edge</string>
+        </property>
+        <property name="whatsThis">
+         <string>Off: the outline surrounds the cursor, making it slightly larger. On: the outline takes up the outermost pixels of the cursor itself, keeping its size. Very thin cursor shapes may then be all outline.</string>
+        </property>
+       </widget>
+      </item>
+     </layout>
     </widget>
    </item>
   </layout>
  </widget>
  <resources/>
- <connections>
-  <connection>
-   <sender>kcfg_AdaptiveOutline</sender>
-   <signal>toggled(bool)</signal>
-   <receiver>kcfg_OutlineWidth</receiver>
-   <slot>setEnabled(bool)</slot>
-  </connection>
-  <connection>
-   <sender>kcfg_AdaptiveOutline</sender>
-   <signal>toggled(bool)</signal>
-   <receiver>outlineWidthLabel</receiver>
-   <slot>setEnabled(bool)</slot>
-  </connection>
-  <connection>
-   <sender>kcfg_AdaptiveOutline</sender>
-   <signal>toggled(bool)</signal>
-   <receiver>kcfg_OutlineInside</receiver>
-   <slot>setEnabled(bool)</slot>
-  </connection>
- </connections>
+ <connections/>
 </ui>

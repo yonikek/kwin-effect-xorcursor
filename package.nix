@@ -5,6 +5,8 @@
 , kwin
 , wrapQtAppsHook
 , qttools
+, qtbase
+, glslang
 }:
 
 stdenv.mkDerivation rec {
@@ -23,6 +25,16 @@ stdenv.mkDerivation rec {
     kwin
     qttools
   ];
+
+  # Run the tests as part of every build. The render test skips itself in the
+  # sandbox, which has no OpenGL.
+  doCheck = true;
+  nativeCheckInputs = [
+    glslang
+  ];
+  preCheck = ''
+    export QT_PLUGIN_PATH=${qtbase}/${qtbase.qtPluginPrefix}
+  '';
 
   meta = with lib; {
     description = "XOR cursor effect for KDE Plasma";

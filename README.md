@@ -49,6 +49,9 @@ XOR cursor effect for KDE Plasma
   (`OutlineInside`, default off) turns the outline inwards: it replaces the
   cursor's outermost pixels instead of surrounding it, so the cursor keeps its
   size.
+- **Fullscreen (opt-in).** With *Use the normal cursor while a fullscreen window
+  is focused* (`NativeCursorInFullscreen`), KWin draws the cursor itself while the
+  focused window is fullscreen, so the hardware cursor and direct scanout can be used.
 - **Respects "no cursor".** When a client asks for no cursor (a VM viewer with
   absolute tablet input, a game), nothing is drawn, just as KWin itself would
   draw nothing, and direct scanout is allowed again.
@@ -79,3 +82,35 @@ cmake -B build -S . -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build
 sudo cmake --install build
 ```
+
+## Tests
+
+The tests need only Qt (and `glslangValidator` for the shader check). They run as part
+of the normal build (`ctest`), during `nix build`, or on their own:
+
+```sh
+cmake -S tests -B build-tests && cmake --build build-tests
+ctest --test-dir build-tests --output-on-failure
+```
+
+| Test | Checks |
+| --- | --- |
+| `tst_cursormask` | the inverted rects match the alpha threshold exactly and never overlap, also when scaled |
+| `tst_settings` | the settings page matches `xorcursor.kcfg`; outline options depend on the outline |
+| `tst_shadervalidation` | the outline shaders compile and link |
+| `tst_shaderrender` | pixel results of the outline shaders; needs an OpenGL context, otherwise skipped |
+
+They don't cover the parts that need a running KWin.
+
+## Checking for KWin updates
+
+KWin's effect API has no stability promise, so an update can break the build. Before
+upgrading, run
+
+```sh
+./check-kwin-update.sh                                     # nixos-unstable-small
+./check-kwin-update.sh github:NixOS/nixpkgs/nixos-unstable # or any other ref
+```
+
+It builds the effect and runs the tests against that nixpkgs' KWin without touching
+`flake.lock`. Flakes only see files tracked by git, so `git add` new files first.

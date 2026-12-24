@@ -4,6 +4,7 @@
 #include "cursormask.h"
 
 #include <effect/effect.h>
+#include <effect/effectwindow.h>
 
 #include <QHash>
 #include <QImage>
@@ -55,6 +56,7 @@ namespace KWin
 
     private Q_SLOTS:
         void slotCursorShapeChanged();
+        void slotWindowActivated(KWin::EffectWindow *window);
 
     private:
         bool refreshCursorImage();
@@ -83,6 +85,7 @@ namespace KWin
                            qreal scale, const QRectF &outputLogical);
         bool ensureAdaptiveResources();
         void releaseAdaptiveResources();
+        void updateFullscreenState();
         bool retryDue() const;
         void enterFailedState();
         void leaveFailedState();
@@ -93,11 +96,15 @@ namespace KWin
         bool m_invertClientCursors = false;
         bool m_adaptiveOutline = false;
         int m_outlineWidth = 1; // logical pixels
+        bool m_nativeInFullscreen = false; // real cursor while a fullscreen window has focus
         bool m_outlineInside = false; // outline grows inwards from the cursor's edge
 
-        // True while a client-provided cursor is left to KWin (InvertClientCursors off):
-        // the real cursor is shown and we draw nothing.
+        // True while the cursor is left to KWin (a client cursor with InvertClientCursors
+        // off, or a focused fullscreen window with NativeCursorInFullscreen on): the real
+        // cursor is shown and we draw nothing.
         bool m_passThrough = false;
+        QPointer<EffectWindow> m_activeWindow;
+        bool m_fullscreenFocused = false;
 
         // --- cursor image state, refreshed only when the image changes ---
         bool m_hasCursor = false;

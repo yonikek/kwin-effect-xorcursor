@@ -15,6 +15,9 @@
   in rec {
     packages.default = pkgs.kdePackages.callPackage ./package.nix { };
 
+    # `nix flake check` builds the effect against this flake's KWin and runs the tests.
+    checks.default = packages.default;
+
     devShells.default = pkgs.mkShell {
       inputsFrom = [ packages.default ];
     };

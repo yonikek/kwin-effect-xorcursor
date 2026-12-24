@@ -123,6 +123,8 @@ public:
         for (const QRect &r : m_rects) {
             region += QRectF(r.x() * fx, r.y() * fy, r.width() * fx, r.height() * fy).toAlignedRect();
         }
+        // Floating-point error can round an edge one pixel past the target.
+        region &= QRect(QPoint(0, 0), target);
         QList<QRect> out;
         for (const QRect &r : region) {
             out.append(r);
